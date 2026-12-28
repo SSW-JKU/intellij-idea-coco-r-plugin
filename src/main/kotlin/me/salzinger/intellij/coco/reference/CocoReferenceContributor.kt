@@ -9,7 +9,6 @@ import com.intellij.psi.PsiReferenceContributor
 import com.intellij.psi.PsiReferenceProvider
 import com.intellij.psi.PsiReferenceRegistrar
 import com.intellij.util.ProcessingContext
-import org.apache.commons.lang.StringUtils
 
 class CocoReferenceContributor : PsiReferenceContributor() {
     private fun getRelativeTextRange(element: PsiElement): TextRange {
@@ -26,27 +25,27 @@ class CocoReferenceContributor : PsiReferenceContributor() {
 
     private inline fun <reified T : PsiNameIdentifierOwner> register(
         registrar: PsiReferenceRegistrar,
-        crossinline psiReferenceProvider: (T, TextRange) -> PsiReference
+        crossinline psiReferenceProvider: (T, TextRange) -> PsiReference,
     ) {
         registrar.registerReferenceProvider(
             PlatformPatterns.psiElement(T::class.java),
             object : PsiReferenceProvider() {
                 override fun getReferencesByElement(
                     element: PsiElement,
-                    context: ProcessingContext
+                    context: ProcessingContext,
                 ): Array<PsiReference> {
                     val hasIdent = element as T
                     val ident = hasIdent.nameIdentifier
 
                     if (ident != null) {
-                        if (StringUtils.isNotBlank(hasIdent.name)) {
+                        if (!hasIdent.name.isNullOrBlank()) {
                             return arrayOf(psiReferenceProvider.invoke(hasIdent, getRelativeTextRange(ident)))
                         }
                     }
 
                     return PsiReference.EMPTY_ARRAY
                 }
-            }
+            },
         )
     }
 }

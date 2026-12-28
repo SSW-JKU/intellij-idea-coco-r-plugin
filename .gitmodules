@@ -1,0 +1,3 @@
+[submodule "CocoR-Java"]
+	path = CocoR-Java
+	url = https://github.com/SSW-JKU/CocoR-Java.git

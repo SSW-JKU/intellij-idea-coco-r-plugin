@@ -1,17 +1,18 @@
 package me.salzinger.intellij.coco.action;
 
-import Coco.Scanner;
-import Coco.*;
+import Coco.IntellijCocoRunner;
+import Coco.Parser;
 import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.compiler.CompilerMessageImpl;
 import com.intellij.compiler.ProblemsView;
-import com.intellij.notification.Notification;
-import com.intellij.notification.NotificationGroup;
-import com.intellij.notification.Notifications;
+import com.intellij.notification.NotificationGroupManager;
+import com.intellij.notification.NotificationType;
+import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.PlatformDataKeys;
-import com.intellij.openapi.application.WriteAction;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.compiler.CompilerMessage;
 import com.intellij.openapi.compiler.CompilerMessageCategory;
 import com.intellij.openapi.editor.Document;
@@ -19,16 +20,19 @@ import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleUtil;
+import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ContentEntry;
 import com.intellij.openapi.roots.JavaProjectRootsUtil;
 import com.intellij.openapi.roots.ModuleRootManager;
 import com.intellij.openapi.roots.SourceFolder;
-import com.intellij.openapi.ui.MessageType;
+import com.intellij.openapi.util.io.FileUtil;
+import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
-import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
@@ -36,17 +40,26 @@ import com.intellij.util.containers.ContainerUtil;
 import me.salzinger.intellij.coco.java.CocoJavaUtil;
 import me.salzinger.intellij.coco.psi.CocoFile;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.jps.model.java.JavaModuleSourceRootTypes;
 import org.jetbrains.jps.model.java.JavaSourceRootProperties;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
+import java.util.stream.Stream;
 
 /**
  * Created by Thomas on 29/12/2014.
  */
 public class CocoRAction extends AnAction {
-    public static final NotificationGroup COCO_NOTIFICATION_GROUP = NotificationGroup.balloonGroup("Coco/R Compiler");
+    /** Registered in java-support.xml */
+    private static final String NOTIFICATION_GROUP_ID = "Coco/R Compiler";
+    private static final String PARSER_FRAME = "Parser.frame";
+    private static final String SCANNER_FRAME = "Scanner.frame";
+    private static final Object GENERATOR_LOCK = new Object();
 
     @NotNull
     private static List<CocoFile> getFiles(@NotNull AnActionEvent e) {
@@ -62,57 +75,88 @@ public class CocoRAction extends AnAction {
 
     public void actionPerformed(AnActionEvent e) {
         final Project project = getEventProject(e);
-        final List<CocoFile> bnfFiles = getFiles(e);
-        if (project == null || bnfFiles.isEmpty()) {
-            // do nothing if no bnf file was selected
+        final List<CocoFile> cocoFiles = getFiles(e);
+        if (project == null || cocoFiles.isEmpty()) {
+            // do nothing if no grammar was selected
             return;
         }
 
         // ensure all changes are actually persisted to the file system
         PsiDocumentManager.getInstance(project).commitAllDocuments();
         FileDocumentManager.getInstance().saveAllDocuments();
-        final UUID exeuctionId = UUID.randomUUID();
 
-        for (CocoFile file : bnfFiles) {
-            WriteAction
-                    .compute(() -> generate(file, exeuctionId))
-                    .ifPresent(context -> {
-                        markFileTreeAsDirtyAndReload(context.getOutputDir());
-
-                        PsiClass parserClass = CocoJavaUtil.INSTANCE.getParserClass(file);
-                        if (parserClass != null) {
-                            final List<HighlightInfo> javaErrors = CocoJavaUtil.INSTANCE.analyzeJavaErrors(file);
-
-                            final VirtualFile virtualFile = parserClass.getContainingFile().getVirtualFile();
-                            final Document document = FileDocumentManager.getInstance().getDocument(virtualFile);
-
-                            if (document != null) {
-                                final List<CompilerMessage> compilerMessages = context.getCompilerMessages();
-                                for (HighlightInfo javaError : javaErrors) {
-                                    final int startOffset = javaError.getStartOffset();
-                                    final int lineNumber = document.getLineNumber(startOffset);
-                                    compilerMessages.add(new CompilerMessageImpl(
-                                                    context.getProject(),
-                                                    CompilerMessageCategory.ERROR,
-                                                    javaError.getDescription(),
-                                                    virtualFile,
-                                                    lineNumber + 1,
-                                                    startOffset - document.getLineStartOffset(lineNumber) + 1,
-                                                    new OpenFileDescriptor(project, virtualFile, startOffset)
-                                            )
-                                    );
-                                }
-                            }
-
-                        }
-                        showProblems(context);
-                    });
-
-        }
+        new Task.Backgroundable(project, "Running Coco/R") {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                final UUID executionId = UUID.randomUUID();
+                for (CocoFile file : cocoFiles) {
+                    indicator.checkCanceled();
+                    CocoRAction.this.run(file, executionId, indicator);
+                }
+            }
+        }.queue();
     }
 
-    private void markFileTreeAsDirtyAndReload(final VirtualFile virtualFile) {
-        VfsUtil.markDirtyAndRefresh(false, true, true, virtualFile);
+    private void run(@NotNull CocoFile file, @NotNull UUID executionId, @NotNull ProgressIndicator indicator) {
+        final Project project = file.getProject();
+
+        final GeneratorInput input = ReadAction.nonBlocking(() -> findInput(file))
+                .inSmartMode(project)
+                .expireWith(project)
+                .executeSynchronously();
+
+        // without any frame files, the ones of Coco/R are used
+        final List<String> missingFrames = input.frameDir() == null ? List.of() : findMissingFrames(input.frameDir());
+        if (!missingFrames.isEmpty()) {
+            notifyError(project, String.join(" and ", missingFrames) + " not found!");
+            return;
+        }
+
+        indicator.setText("Running Coco/R on " + input.file().getName());
+        final CocoCompilerContext context = generate(project, input, executionId);
+
+        final VirtualFile outputDir = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(input.outputDir());
+        if (outputDir != null) {
+            VfsUtil.markDirtyAndRefresh(false, true, true, outputDir);
+
+            // errors in the grammar leave an older parser unchanged
+            if (context.getErrorsCount() == 0) {
+                indicator.setText("Analyzing generated parser code");
+                addJavaErrors(context, file, outputDir);
+            }
+        }
+
+        ApplicationManager.getApplication().invokeLater(() -> showProblems(context), project.getDisposed());
+    }
+
+    private void addJavaErrors(CocoCompilerContext context, CocoFile file, VirtualFile outputDir) {
+        final Project project = file.getProject();
+        final VirtualFile parserFile = outputDir.findChild("Parser.java");
+        if (parserFile == null) {
+            return;
+        }
+
+        final List<HighlightInfo> javaErrors = CocoJavaUtil.INSTANCE.analyzeJavaErrors(file, parserFile);
+
+        ReadAction.runBlocking(() -> {
+            final Document document = FileDocumentManager.getInstance().getDocument(parserFile);
+            if (document == null) {
+                return;
+            }
+            for (HighlightInfo javaError : javaErrors) {
+                final int startOffset = javaError.getStartOffset();
+                final int lineNumber = document.getLineNumber(startOffset);
+                context.getCompilerMessages().add(new CompilerMessageImpl(
+                        project,
+                        CompilerMessageCategory.ERROR,
+                        javaError.getDescription(),
+                        parserFile,
+                        lineNumber + 1,
+                        startOffset - document.getLineStartOffset(lineNumber) + 1,
+                        new OpenFileDescriptor(project, parserFile, startOffset)
+                ));
+            }
+        });
     }
 
     @NotNull
@@ -135,96 +179,95 @@ public class CocoRAction extends AnAction {
         return Collections.emptyList();
     }
 
-    private Optional<VirtualFile> findFrameDirectory(final VirtualFile virtualFile) {
-        VirtualFile frameDir = virtualFile;
-        VirtualFile parserFrame = null;
-        VirtualFile scannerFrame = null;
-        do {
-            frameDir = frameDir.getParent();
-            if (frameDir != null) {
-                parserFrame = frameDir.findChild("Parser.frame");
-                scannerFrame = frameDir.findChild("Scanner.frame");
-            }
-        } while (parserFrame == null && scannerFrame == null && frameDir != null);
-
-        if (parserFrame == null) {
-            if (scannerFrame == null) {
-                notify("Parser.frame and Scanner.frame file not found!", MessageType.ERROR);
-            } else {
-                notify("Parser.frame file not found!", MessageType.ERROR);
-            }
-            return Optional.empty();
-        } else if (scannerFrame == null) {
-            notify("Scanner.frame file not found!", MessageType.ERROR);
-            return Optional.empty();
+    /**
+     * Finds the closest parent directory with at least one of the frame files.
+     */
+    @Nullable
+    private VirtualFile findFrameDirectory(@NotNull final VirtualFile grammar) {
+        VirtualFile directory = grammar.getParent();
+        while (directory != null
+                && directory.findChild(PARSER_FRAME) == null
+                && directory.findChild(SCANNER_FRAME) == null) {
+            directory = directory.getParent();
         }
-
-        return Optional.of(frameDir);
+        return directory;
     }
 
-    private Optional<CocoCompilerContext> generate(@NotNull CocoFile file, @NotNull final UUID executionId) {
-        final Optional<String> filePackage_ = CocoJavaUtil.INSTANCE.getTargetPackage(file);
+    @NotNull
+    private List<String> findMissingFrames(@NotNull final Path frameDir) {
+        return Stream.of(PARSER_FRAME, SCANNER_FRAME)
+                .filter(frame -> !Files.exists(frameDir.resolve(frame)))
+                .toList();
+    }
 
-        Optional<VirtualFile> outDirFile_ = getGeneratedSourceFolders(file)
+    /**
+     * Everything that has to be looked up in the project before running Coco/R.
+     */
+    private record GeneratorInput(VirtualFile file, @Nullable Path frameDir, Path outputDir, @Nullable String packageName) {
+    }
+
+    @NotNull
+    private GeneratorInput findInput(@NotNull CocoFile file) {
+        final VirtualFile virtualFile = file.getVirtualFile();
+        final VirtualFile frameDir = findFrameDirectory(virtualFile);
+        final String packageName = CocoJavaUtil.INSTANCE.getTargetPackage(file).orElse(null);
+        final Optional<VirtualFile> sourceRoot = getGeneratedSourceFolders(file)
                 .stream()
                 .map(SourceFolder::getFile)
-                .findFirst();
+                .filter(Objects::nonNull)
+                .findFirst()
+                .or(() -> JavaProjectRootsUtil.getSuitableDestinationSourceRoots(file.getProject())
+                        .stream()
+                        .findFirst());
 
-        if (!outDirFile_.isPresent()) {
-            outDirFile_ = JavaProjectRootsUtil.getSuitableDestinationSourceRoots(file.getProject())
-                    .stream()
-                    .findFirst();
+        Path outputDir = sourceRoot.orElse(virtualFile.getParent()).toNioPath();
+        if (sourceRoot.isPresent() && packageName != null) {
+            outputDir = outputDir.resolve(packageName.replace('.', '/'));
         }
+        return new GeneratorInput(virtualFile, frameDir == null ? null : frameDir.toNioPath(), outputDir, packageName);
+    }
 
-        if (outDirFile_.isPresent() && filePackage_.isPresent()) {
+    @NotNull
+    private CocoCompilerContext generate(@NotNull Project project, @NotNull GeneratorInput input, @NotNull UUID executionId) {
+        final CocoCompilerContext context = new CocoCompilerContext(project, input.file(), executionId);
+        // several grammars can have the same output directory
+        synchronized (GENERATOR_LOCK) {
+            Path bundledFrames = null;
             try {
-                outDirFile_ = Optional.of(VfsUtil.createDirectoryIfMissing(outDirFile_.get(), filePackage_.get().replace(".", "/")));
-            } catch (IOException ignore) {
+                Files.createDirectories(input.outputDir());
+                Path frameDir = input.frameDir();
+                if (frameDir == null) {
+                    bundledFrames = Files.createTempDirectory("coco-frames");
+                    copyBundledFrames(bundledFrames);
+                    frameDir = bundledFrames;
+                }
+                IntellijCocoRunner.run(input.file().toNioPath(), frameDir, input.outputDir(), input.packageName(), context);
+            } catch (IOException e) {
+                context.addCompilerMessage(CompilerMessageCategory.ERROR, "Cannot write generated code: " + e.getMessage());
+            } finally {
+                if (bundledFrames != null) {
+                    FileUtil.delete(bundledFrames.toFile());
+                }
             }
         }
+        return context;
+    }
 
-        final VirtualFile parent = file.getVirtualFile().getParent();
-        final Optional<VirtualFile> frameDirectory_ = findFrameDirectory(file.getVirtualFile());
-
-        if (!frameDirectory_.isPresent()) {
-            return Optional.empty();
+    /**
+     * Coco/R can only read the frame files from a directory.
+     */
+    private static void copyBundledFrames(@NotNull Path directory) throws IOException {
+        for (String frame : List.of(PARSER_FRAME, SCANNER_FRAME)) {
+            try (InputStream content = Parser.class.getResourceAsStream(frame)) {
+                Files.copy(Objects.requireNonNull(content, frame), directory.resolve(frame));
+            }
         }
-
-
-        final String path = parent.getPath();
-        final String outDir = outDirFile_.map(VirtualFile::getPath).orElse(path);
-        final String filePath = file.getVirtualFile().getPath();
-
-        final Scanner scanner = new Scanner(filePath);
-        final Parser parser = new Parser(scanner);
-
-        final CocoCompilerContext context = new CocoCompilerContext(file, outDirFile_.orElse(parent), executionId);
-
-        parser.errors = new IntellijCocoErrorAdapter(context);
-
-        parser.trace = new Trace(path);
-        parser.tab = new Tab(parser);
-        parser.dfa = new DFA(parser);
-        parser.pgen = new ParserGen(parser);
-
-
-        parser.tab.srcName = filePath;
-        parser.tab.srcDir = path;
-        filePackage_.ifPresent(s -> parser.tab.nsName = s);
-        parser.tab.frameDir = frameDirectory_.get().getPath();
-        parser.tab.outDir = outDir;
-
-        parser.Parse();
-
-        parser.trace.Close();
-
-        return Optional.of(context);
     }
 
     private void showProblems(final CocoCompilerContext context) {
         final Project project = context.getProject();
         if (project != null && !project.isDisposed()) {
-            final ProblemsView view = ProblemsView.SERVICE.getInstance(project);
+            final ProblemsView view = ProblemsView.getInstance(project);
             final UUID executionId = context.getExecutionId();
 
             view.clearOldMessages(null, executionId);
@@ -251,9 +294,17 @@ public class CocoRAction extends AnAction {
             view.addMessage(new CompilerMessageImpl(project, category, statusMessage), executionId);
 
             if (category != CompilerMessageCategory.INFORMATION) {
-                ToolWindowManager.getInstance(context.getProject()).getToolWindow("Problems").activate(null);
+                final ToolWindow toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Problems");
+                if (toolWindow != null) {
+                    toolWindow.activate(null);
+                }
             }
         }
+    }
+
+    @Override
+    public @NotNull ActionUpdateThread getActionUpdateThread() {
+        return ActionUpdateThread.BGT;
     }
 
     @Override
@@ -262,15 +313,10 @@ public class CocoRAction extends AnAction {
         e.getPresentation().setEnabledAndVisible(!files.isEmpty());
     }
 
-    private void notify(@NotNull final String message, @NotNull final MessageType messageType) {
-        notify(message, messageType, false);
-    }
-
-    private void notify(@NotNull final String message, @NotNull final MessageType messageType, final boolean preventBalloon) {
-        final Notification notification = COCO_NOTIFICATION_GROUP.createNotification(message, messageType);
-        Notifications.Bus.notify(notification);
-        if (preventBalloon) {
-            notification.hideBalloon();
-        }
+    private void notifyError(@NotNull final Project project, @NotNull final String message) {
+        NotificationGroupManager.getInstance()
+                .getNotificationGroup(NOTIFICATION_GROUP_ID)
+                .createNotification(message, NotificationType.ERROR)
+                .notify(project);
     }
 }

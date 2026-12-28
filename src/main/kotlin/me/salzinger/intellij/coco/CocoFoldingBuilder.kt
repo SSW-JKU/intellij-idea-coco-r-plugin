@@ -39,7 +39,7 @@ class CocoFoldingBuilder : FoldingBuilderEx() {
             me.salzinger.intellij.coco.psi.CocoProduction::class.java,
             CocoEnd::class.java,
             CocoParserSpecification::class.java,
-            PsiComment::class.java
+            PsiComment::class.java,
         )
             .flatMap { PsiTreeUtil.findChildrenOfType(root, it) }
             .filter { containsNewline(it.text) }
@@ -49,7 +49,6 @@ class CocoFoldingBuilder : FoldingBuilderEx() {
             .toTypedArray()
     }
 
-    @Suppress("ComplexMethod")
     override fun getPlaceholderText(node: ASTNode): String? {
         val psiElement = node.psi ?: return null
 
@@ -69,9 +68,7 @@ class CocoFoldingBuilder : FoldingBuilderEx() {
         }
     }
 
-    override fun isCollapsedByDefault(node: ASTNode): Boolean {
-        return containsNewline(node.text)
-    }
+    override fun isCollapsedByDefault(node: ASTNode): Boolean = false
 
     private fun containsNewline(text: String): Boolean {
         val trimmed = text.trim('\n', '\r', '\t', ' ')
