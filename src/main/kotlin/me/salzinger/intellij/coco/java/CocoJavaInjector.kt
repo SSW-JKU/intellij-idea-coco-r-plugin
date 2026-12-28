@@ -7,8 +7,6 @@ import com.intellij.psi.LanguageInjector
 import com.intellij.psi.PsiLanguageInjectionHost
 import me.salzinger.intellij.coco.findGlobalFieldsAndMethods
 import me.salzinger.intellij.coco.findNearestCocoNamedElement
-import me.salzinger.intellij.coco.findPragmaDecls
-import me.salzinger.intellij.coco.findTokenDecls
 import me.salzinger.intellij.coco.settings.CocoConfiguration
 import me.salzinger.intellij.coco.settings.CocoInjectionMode
 
@@ -35,9 +33,7 @@ class CocoJavaInjector : LanguageInjector {
             )
         } else {
             prefixBuilder.append("class Parser {\n")
-            prefixBuilder.append("\tpublic static final int _EOF = 0;\n")
-            appendTokens(prefixBuilder, psiLanguageInjectionHost)
-            appendPragmas(prefixBuilder, psiLanguageInjectionHost)
+            prefixBuilder.append(getTokenKindDeclaration(psiLanguageInjectionHost.containingFile))
 
             if (psiLanguageInjectionHost is me.salzinger.intellij.coco.psi.CocoGlobalFieldsAndMethods) {
                 injectedLanguagePlaces.addPlace(
@@ -70,29 +66,5 @@ class CocoJavaInjector : LanguageInjector {
                 )
             }
         }
-    }
-
-    private fun appendTokens(prefixBuilder: StringBuilder, psiLanguageInjectionHost: PsiLanguageInjectionHost) {
-        appendTokenDecls(prefixBuilder, findTokenDecls(psiLanguageInjectionHost.containingFile))
-    }
-
-    private fun appendTokenDecls(
-        prefixBuilder: StringBuilder,
-        tokenDecls: List<me.salzinger.intellij.coco.psi.CocoTokenDecl>,
-        offset: Int = 1,
-    ) {
-        tokenDecls.forEachIndexed { index, cocoTokenDecl ->
-            prefixBuilder.append("\tpublic static final int _${cocoTokenDecl.name} = ${index + offset};\n")
-        }
-    }
-
-    // TODO - figure out what the 102 offset was meant to be
-    private fun appendPragmas(prefixBuilder: StringBuilder, psiLanguageInjectionHost: PsiLanguageInjectionHost) {
-        appendTokenDecls(
-            prefixBuilder,
-            findPragmaDecls(psiLanguageInjectionHost.containingFile)
-                .map { cocoPragmaDecl -> cocoPragmaDecl.tokenDecl },
-            102,
-        )
     }
 }

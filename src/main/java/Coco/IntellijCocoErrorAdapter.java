@@ -24,18 +24,18 @@ public class IntellijCocoErrorAdapter extends Errors {
     }
 
     @Override
-    public void SemErr(String error) {
+    public void semErr(String error) {
         count++;
         context.addCompilerMessage(CompilerMessageCategory.ERROR, error);
     }
 
     @Override
-    public void Warning(int line, int column, String warning) {
+    public void warning(int line, int column, String warning) {
         context.addCompilerMessage(CompilerMessageCategory.WARNING, warning, line, column);
     }
 
     @Override
-    public void Warning(String warning) {
+    public void warning(String warning) {
         context.addCompilerMessage(CompilerMessageCategory.WARNING, warning);
     }
 }

@@ -1,6 +1,7 @@
 package me.salzinger.intellij.coco.action;
 
 import Coco.IntellijCocoRunner;
+import Coco.Parser;
 import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.compiler.CompilerMessageImpl;
 import com.intellij.compiler.ProblemsView;
@@ -26,6 +27,7 @@ import com.intellij.openapi.roots.ContentEntry;
 import com.intellij.openapi.roots.JavaProjectRootsUtil;
 import com.intellij.openapi.roots.ModuleRootManager;
 import com.intellij.openapi.roots.SourceFolder;
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -43,6 +45,7 @@ import org.jetbrains.jps.model.java.JavaModuleSourceRootTypes;
 import org.jetbrains.jps.model.java.JavaSourceRootProperties;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -102,7 +105,8 @@ public class CocoRAction extends AnAction {
                 .expireWith(project)
                 .executeSynchronously();
 
-        final List<String> missingFrames = findMissingFrames(input.frameDir());
+        // without any frame files, the ones of Coco/R are used
+        final List<String> missingFrames = input.frameDir() == null ? List.of() : findMissingFrames(input.frameDir());
         if (!missingFrames.isEmpty()) {
             notifyError(project, String.join(" and ", missingFrames) + " not found!");
             return;
@@ -190,9 +194,9 @@ public class CocoRAction extends AnAction {
     }
 
     @NotNull
-    private List<String> findMissingFrames(@Nullable final Path frameDir) {
+    private List<String> findMissingFrames(@NotNull final Path frameDir) {
         return Stream.of(PARSER_FRAME, SCANNER_FRAME)
-                .filter(frame -> frameDir == null || !Files.exists(frameDir.resolve(frame)))
+                .filter(frame -> !Files.exists(frameDir.resolve(frame)))
                 .toList();
     }
 
@@ -228,14 +232,36 @@ public class CocoRAction extends AnAction {
         final CocoCompilerContext context = new CocoCompilerContext(project, input.file(), executionId);
         // several grammars can have the same output directory
         synchronized (GENERATOR_LOCK) {
+            Path bundledFrames = null;
             try {
                 Files.createDirectories(input.outputDir());
-                IntellijCocoRunner.run(input.file().toNioPath(), input.frameDir(), input.outputDir(), input.packageName(), context);
+                Path frameDir = input.frameDir();
+                if (frameDir == null) {
+                    bundledFrames = Files.createTempDirectory("coco-frames");
+                    copyBundledFrames(bundledFrames);
+                    frameDir = bundledFrames;
+                }
+                IntellijCocoRunner.run(input.file().toNioPath(), frameDir, input.outputDir(), input.packageName(), context);
             } catch (IOException e) {
                 context.addCompilerMessage(CompilerMessageCategory.ERROR, "Cannot write generated code: " + e.getMessage());
+            } finally {
+                if (bundledFrames != null) {
+                    FileUtil.delete(bundledFrames.toFile());
+                }
             }
         }
         return context;
+    }
+
+    /**
+     * Coco/R can only read the frame files from a directory.
+     */
+    private static void copyBundledFrames(@NotNull Path directory) throws IOException {
+        for (String frame : List.of(PARSER_FRAME, SCANNER_FRAME)) {
+            try (InputStream content = Parser.class.getResourceAsStream(frame)) {
+                Files.copy(Objects.requireNonNull(content, frame), directory.resolve(frame));
+            }
+        }
     }
 
     private void showProblems(final CocoCompilerContext context) {

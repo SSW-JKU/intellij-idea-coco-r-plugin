@@ -86,7 +86,7 @@ class CocoJavaExternalAnnotator : ExternalAnnotator<CocoFile, List<HighlightInfo
         document: Document,
         holder: AnnotationHolder,
     ) {
-        val pragmaMethod = parserClass.findMethodsByName("Get", false).firstOrNull()
+        val pragmaMethod = parserClass.findMethodsByName("get", false).firstOrNull()
         if (pragmaMethod != null) {
             for (highlightInfo in annotationResult.filterInRange(pragmaMethod.textRange)) {
                 val offset = highlightInfo.findOffset(document, this)

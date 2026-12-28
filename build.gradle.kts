@@ -20,27 +20,13 @@ version = providers.gradleProperty("pluginVersion").get()
 repositories {
     mavenCentral()
 
-    // Coco/R is not available in a Maven repository, only as https://ssw.jku.at/Research/Projects/Coco/Java/Coco.jar
-    exclusiveContent {
-        forRepository {
-            ivy("https://ssw.jku.at/Research/Projects/Coco/Java") {
-                patternLayout { artifact("[module].[ext]") }
-                metadataSources { artifact() }
-            }
-        }
-        filter { includeModule("at.jku.ssw", "Coco") }
-    }
-
     intellijPlatform {
         defaultRepositories()
     }
 }
 
 dependencies {
-    // The download is not versioned, so check regularly whether it changed
-    implementation("at.jku.ssw:Coco:latest@jar") {
-        isChanging = true
-    }
+    implementation(project(":coco"))
     testImplementation("junit:junit:4.13.2")
 
     intellijPlatform {

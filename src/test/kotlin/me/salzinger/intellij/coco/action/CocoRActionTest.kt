@@ -1,6 +1,7 @@
 package me.salzinger.intellij.coco.action
 
 import com.intellij.compiler.ProblemsView
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.notification.Notification
 import com.intellij.notification.Notifications
 import com.intellij.openapi.actionSystem.CommonDataKeys
@@ -10,11 +11,15 @@ import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.pom.Navigatable
+import com.intellij.pom.java.LanguageLevel
+import com.intellij.psi.PsiManager
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.testFramework.builders.JavaModuleFixtureBuilder
 import com.intellij.testFramework.fixtures.JavaCodeInsightFixtureTestCase
 import com.intellij.testFramework.replaceService
+import me.salzinger.intellij.coco.java.getTokenKindDeclaration
+import java.io.File
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,12 +39,13 @@ class CocoRActionTest : JavaCodeInsightFixtureTestCase() {
         // The generated code is checked for errors, which needs the Java class library.
         // Indexing a complete JDK takes a lot of memory, so only add the packages used by the frame files.
         val classes = FileUtil.createTempDirectory("java", null).toPath()
-        for (packageName in listOf("java/io", "java/lang", "java/util")) {
+        for (packageName in listOf("java/io", "java/lang", "java/util", "java/util/function", "java/util/stream")) {
             val target = classes.resolve(packageName).createDirectories()
             Path.of(URI("jrt:/java.base/$packageName"))
                 .listDirectoryEntries("*.class")
                 .forEach { Files.copy(it, target.resolve(it.name)) }
         }
+        moduleBuilder.setLanguageLevel(LanguageLevel.JDK_21)
         moduleBuilder.addLibrary("java", classes.toString())
     }
 
@@ -58,8 +64,6 @@ class CocoRActionTest : JavaCodeInsightFixtureTestCase() {
         }
     }
 
-    override fun getTestDataPath() = "src/test/resources/me/salzinger/intellij/coco"
-
     private fun addGrammar(production: String): VirtualFile {
         return myFixture.addFileToProject(
             "demo/Demo.ATG",
@@ -72,9 +76,15 @@ class CocoRActionTest : JavaCodeInsightFixtureTestCase() {
         ).virtualFile
     }
 
+    private fun addFrame(name: String) {
+        myFixture.addFileToProject(name, frame(name))
+    }
+
+    private fun frame(name: String): String = File("CocoR-Java/src/main/resources/Coco/$name").readText()
+
     private fun addFrames() {
-        myFixture.copyFileToProject("Parser.frame")
-        myFixture.copyFileToProject("Scanner.frame")
+        addFrame("Parser.frame")
+        addFrame("Scanner.frame")
     }
 
     private fun run(file: VirtualFile) {
@@ -107,6 +117,51 @@ class CocoRActionTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(listOf("Coco/R Compiler for 'Demo.ATG'  completed successfully"), messages)
     }
 
+    fun testUsesBundledFramesByDefault() {
+        runToCompletion(addGrammar("\"a\""))
+
+        assertNotNull(generated("Scanner.java"))
+        assertNotNull(generated("Parser.java"))
+        assertEquals(listOf("Coco/R Compiler for 'Demo.ATG'  completed successfully"), messages)
+    }
+
+    fun testUsesFramesOfProject() {
+        addFrame("Scanner.frame")
+        val customFrame = frame("Parser.frame").replace("class Parser {", "class Parser { // custom")
+        myFixture.addFileToProject("Parser.frame", customFrame)
+        runToCompletion(addGrammar("\"a\""))
+
+        assertTrue(generated("Parser.java")!!.contains("class Parser { // custom"))
+    }
+
+    /** Also covers the submodule layout, where the frame files are not in a parent directory of the grammar. */
+    fun testGeneratesParserOfCoco() {
+        val sources = File("CocoR-Java/src/main")
+        for (name in listOf("Coco.atg", "Copyright.frame")) {
+            myFixture.addFileToProject("src/main/coco/$name", File(sources, "coco/$name").readText())
+        }
+        runToCompletion(myFixture.tempDirFixture.getFile("src/main/coco/Coco.atg")!!)
+
+        // the enum is also used for completion in the grammar
+        val grammar = PsiManager.getInstance(project).findFile(
+            myFixture.tempDirFixture.getFile("src/main/coco/Coco.atg")!!,
+        )!!
+        val declaration = getTokenKindDeclaration(grammar)
+        val kinds = declaration.substringAfter("{").substringBefore("}").split(",").map { it.trim() }
+        val generatedKinds = File(sources, "java/Coco/Parser.java").readText()
+            .substringAfter("enum TokenKind {")
+            .substringBefore(";")
+            .lines()
+            .map { it.substringBefore("//").trim().trimEnd(',') }
+            .filter { it.isNotEmpty() }
+        assertEquals(generatedKinds, kinds)
+
+        for (name in listOf("Scanner.java", "Parser.java")) {
+            val file = myFixture.tempDirFixture.getFile("Coco/$name")
+            assertEquals(File(sources, "java/Coco/$name").readText(), file?.let { VfsUtil.loadText(it) })
+        }
+    }
+
     fun testMissingFrameIsReportedOnce() {
         val notifications = Collections.synchronizedList(mutableListOf<String>())
         project.messageBus.connect(testRootDisposable).subscribe(
@@ -117,7 +172,7 @@ class CocoRActionTest : JavaCodeInsightFixtureTestCase() {
                 }
             },
         )
-        myFixture.copyFileToProject("Parser.frame")
+        addFrame("Parser.frame")
         run(addGrammar("\"a\""))
 
         PlatformTestUtil.waitWithEventsDispatching("No notification", { notifications.isNotEmpty() }, 30)
@@ -139,6 +194,27 @@ class CocoRActionTest : JavaCodeInsightFixtureTestCase() {
 
         assertTrue(generated("Parser.java")!!.contains("int value = \"text\";"))
         assertTrue(messages.toString(), messages.first().contains("Incompatible types"))
+    }
+
+    fun testErrorsInPragmasAreShownInGrammar() {
+        addFrames()
+        val grammar = myFixture.addFileToProject(
+            "demo/Demo.ATG",
+            """
+            COMPILER Demo
+            CHARACTERS letter = "abc".
+            PRAGMAS option = '$' letter. (. int value = "text"; .)
+            PRODUCTIONS
+              Demo = "a" .
+            END Demo.
+            """.trimIndent(),
+        ).virtualFile
+        runToCompletion(grammar)
+
+        myFixture.openFileInEditor(grammar)
+        val errors = myFixture.doHighlighting(HighlightSeverity.ERROR).map { it.description }
+        assertEquals(errors.toString(), 1, errors.size)
+        assertTrue(errors.toString(), errors.single().contains("Incompatible types"))
     }
 
     private inner class RecordingProblemsView : ProblemsView(project) {

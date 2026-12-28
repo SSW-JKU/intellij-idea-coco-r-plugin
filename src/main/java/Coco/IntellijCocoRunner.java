@@ -32,9 +32,9 @@ public final class IntellijCocoRunner {
             parser.tab.outDir = outputDir.toString();
 
             try {
-                parser.Parse();
+                parser.parse();
             } finally {
-                parser.trace.Close();
+                parser.trace.close();
             }
         } catch (FatalError e) {
             context.addCompilerMessage(CompilerMessageCategory.ERROR, e.getMessage());

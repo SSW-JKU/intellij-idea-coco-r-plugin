@@ -48,15 +48,13 @@ class CocoJavaMultiHostInjector : MultiHostInjector {
 
         prefixBuilder.append("class Parser {\n")
         prefixBuilder.append("\tvoid Recover() {/* generated */}\n")
-        prefixBuilder.append("\tpublic static final int _EOF = 0;\n")
-        appendSetDecls(prefixBuilder, scannerSpecification?.tokens?.tokenDeclList.orEmpty())
-        appendSetDecls(prefixBuilder, pragmas?.pragmaDeclList?.map { it.tokenDecl }.orEmpty(), 102)
+        prefixBuilder.append(getTokenKindDeclaration(psiFile))
         if (globalFieldsAndMethods != null && globalFieldsAndMethods.textLength != 0) {
             registrar.addPlace(prefix = prefixBuilder, element = globalFieldsAndMethods)
             prefixBuilder = StringBuilder()
         }
 
-        prefixBuilder.append("\n\nvoid Get() {\n")
+        prefixBuilder.append("\n\nvoid get() {\n")
 
         pragmas?.pragmaDeclList?.mapNotNull { it.semAction?.arbitraryStatements }?.forEach {
             registrar.addPlace(prefix = prefixBuilder, element = it)
@@ -95,6 +93,9 @@ class CocoJavaMultiHostInjector : MultiHostInjector {
                 prefixBuilder = StringBuilder()
             }
             prefixBuilder.append(") {\n")
+            // the condition prevents that IntelliJ infers @NotNull for parameters, and shows a gutter icon for the
+            // generated method name, which causes errors
+            prefixBuilder.append("\tif (Math.random() < 0) {}\n")
 
             if (formalOutputAttribute != null) {
                 val formalAttributesParameter = formalOutputAttribute.formalOutputAttribute.formalAttributesParameter
@@ -133,7 +134,8 @@ class CocoJavaMultiHostInjector : MultiHostInjector {
                             prefixBuilder = StringBuilder()
                         }
 
-                        prefixBuilder.append("${ident.text}(")
+                        // the cast prevents a gutter icon for recursive calls, which causes errors, too
+                        prefixBuilder.append("((Parser) this).${ident.text}(")
 
                         registrar.addPlace(
                             prefixBuilder,
@@ -239,16 +241,6 @@ class CocoJavaMultiHostInjector : MultiHostInjector {
             rangeInsideHost: TextRange,
         ): MultiHostRegistrar {
             return addPlace(prefix.toString(), suffix, context, rangeInsideHost)
-        }
-    }
-
-    private fun appendSetDecls(
-        prefixBuilder: StringBuilder,
-        tokenDecls: List<me.salzinger.intellij.coco.psi.CocoTokenDecl>,
-        offset: Int = 1,
-    ) {
-        tokenDecls.forEachIndexed { index, cocoTokenDecl ->
-            prefixBuilder.append("\tpublic static final int _${cocoTokenDecl.name} = ${index + offset};\n")
         }
     }
 }
