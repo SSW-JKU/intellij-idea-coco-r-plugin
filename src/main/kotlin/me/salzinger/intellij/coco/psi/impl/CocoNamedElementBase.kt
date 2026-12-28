@@ -4,6 +4,8 @@ import com.intellij.extapi.psi.ASTWrapperPsiElement
 import com.intellij.lang.ASTNode
 import com.intellij.navigation.ItemPresentation
 import com.intellij.psi.PsiElement
+import com.intellij.psi.search.LocalSearchScope
+import com.intellij.psi.search.SearchScope
 import me.salzinger.intellij.coco.psi.CocoNamedElement
 
 abstract class CocoNamedElementBase(node: ASTNode) : ASTWrapperPsiElement(node), CocoNamedElement {
@@ -21,5 +23,10 @@ abstract class CocoNamedElementBase(node: ASTNode) : ASTWrapperPsiElement(node),
 
     override fun getPresentation(): ItemPresentation? {
         return CocoPsiImplUtil.getPresentation(this)
+    }
+
+    /** Names are only used within their grammar. This also avoids relying on the index of the IDE. */
+    override fun getUseScope(): SearchScope {
+        return LocalSearchScope(containingFile)
     }
 }

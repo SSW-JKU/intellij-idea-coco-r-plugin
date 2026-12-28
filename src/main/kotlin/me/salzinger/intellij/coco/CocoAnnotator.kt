@@ -44,7 +44,7 @@ class CocoAnnotator : Annotator {
     ) {
         val ident = element.nameIdentifier ?: return
 
-        val first = ReferencesSearch.search(element).findFirst()
+        val first = ReferencesSearch.search(element, element.useScope).findFirst()
 
         if (first == null && element is CocoProduction) {
             val compiler =
